@@ -1,0 +1,61 @@
+# 🔹 Python cache files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# 🔹 Virtual environments
+venv/
+env/
+.venv/
+
+# 🔹 Environment variables
+.env
+
+# 🔹 Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# 🔹 Logs & temp files
+*.log
+*.tmp
+
+# 🔹 OS-specific files
+.DS_Store
+Thumbs.db
+
+# 🔹 VS Code settings
+.vscode/
+
+# 🔹 PyCharm
+.idea/
+
+# 🔹 Build / distribution
+build/
+dist/
+*.egg-info/
+
+# 🔹 SQLite / databases
+*.db
+*.sqlite3
+
+# 🔹 ML / model files (optional - remove if you want to upload models)
+*.h5
+*.pt
+*.pth
+*.ckpt
+models/
+
+# 🔹 Large data files (optional)
+data/
+
+# 🔹 API keys / secrets
+secrets.json
+config.json
+
+# 🔹 Colab / temporary
+/content/
+
+# 🔹 RAG / embeddings cache (important for your project)
+*.faiss
+*.pkl
+*.index
