@@ -1,7 +1,16 @@
 """
-BI Voice System — Terminal App (25% Milestone)
------------------------------------------------
-Text → RAG Schema Retrieval → SQL Generation (Gemini) → Execution → Results
+BI Voice System — Enhanced Terminal App (50% Milestone)
+---------------------------------------------------------
+Text → Memory → Agent (RAG + Retry + Decompose) → Results
+                                    ↓
+               Prescriptive Analytics (Insight + Recommendation)
+
+New commands:
+  eval    — run the 25-query benchmark and print accuracy table
+  memory  — show last N conversation turns
+  clear   — clear conversation memory
+  schema  — view full database schema
+  exit    — quit
 
 Usage:
     python app.py
@@ -26,37 +35,43 @@ def check_dependencies():
 check_dependencies()
 
 # ── Imports ───────────────────────────────────────────────────────────────────
-from database.create_db   import create_database, DB_PATH as DB_FILE
-from rag.retriever        import retrieve_relevant_schema, format_schema_for_prompt, build_index
-from sql_gen.generator    import generate_sql
-from executor.runner      import execute_query, format_table
+from database.create_db      import create_database, DB_PATH as DB_FILE
+from rag.retriever           import build_index
+from agent.agent             import run_agent
+from analytics.prescriptive  import generate_insights, render_insights
+from memory.conversation     import ConversationMemory
+from executor.runner         import format_table
 
-# ── Colours (terminal) ────────────────────────────────────────────────────────
+# ── Colours ───────────────────────────────────────────────────────────────────
 CYAN   = "\033[96m"
 GREEN  = "\033[92m"
 YELLOW = "\033[93m"
 RED    = "\033[91m"
 BOLD   = "\033[1m"
+DIM    = "\033[2m"
 RESET  = "\033[0m"
 
 BANNER = f"""
 {BOLD}{CYAN}╔══════════════════════════════════════════════════════════╗
 ║    Agentic AI-Based Business Intelligence System         ║
-║    Text → RAG → SQL → Results          [25% Milestone]   ║
+║    Text → Agent → RAG → SQL → Insights  [50% Milestone] ║
 ╚══════════════════════════════════════════════════════════╝{RESET}
 
 {YELLOW}Available tables:{RESET}  customers · products · sales · inventory
 
-{YELLOW}Sample queries you can try:{RESET}
+{YELLOW}Sample queries:{RESET}
   • Show total sales amount by region
   • Which product category has the highest revenue?
   • List top 5 customers by total purchase amount
-  • What is the current stock in each warehouse?
-  • How many sales were made in January 2025?
-  • Show average unit price by product category
+  • Compare Electronics vs Clothing revenue
+  • Which region is underperforming?
 
-Type {BOLD}exit{RESET} or {BOLD}quit{RESET} to stop.
-Type {BOLD}schema{RESET} to view all table schemas.
+{YELLOW}Commands:{RESET}
+  {BOLD}schema{RESET}  — view database schema
+  {BOLD}memory{RESET}  — view conversation history
+  {BOLD}clear{RESET}   — clear conversation memory
+  {BOLD}eval{RESET}    — run 25-query benchmark (takes ~3 minutes)
+  {BOLD}exit{RESET}    — quit
 {CYAN}──────────────────────────────────────────────────────────{RESET}
 """
 
@@ -71,49 +86,75 @@ def show_full_schema():
     print(format_schema_for_prompt(SCHEMA))
 
 
-def run_pipeline(user_query: str):
-    """Full pipeline: query → schema retrieval → SQL gen → execution → display."""
+def run_pipeline(user_query: str, memory: ConversationMemory):
+    """Full agentic pipeline: memory resolution → agent → analytics → display."""
 
-    # ── Step 1: RAG — retrieve relevant schema ────────────────────────────────
-    print_step("1/3", f"Retrieving relevant schema for: '{user_query}'")
-    schema_subset  = retrieve_relevant_schema(user_query, top_k=3)
-    schema_context = format_schema_for_prompt(schema_subset)
+    # ── Step 0: Resolve follow-up via memory ──────────────────────────────────
+    resolved_query = memory.resolve_followup(user_query)
+    if resolved_query != user_query:
+        print(f"  {DIM}[Memory] Resolved: \"{resolved_query}\"{RESET}")
 
-    tables_found = list(schema_subset.keys())
-    print(f"      {GREEN}Retrieved tables:{RESET} {', '.join(tables_found)}")
+    # ── Step 1–3: Run agent (RAG + SQL gen + retry/decompose) ─────────────────
+    print_step("Agent", f"Processing: '{resolved_query}'")
+    agent_out = run_agent(resolved_query)
 
-    # ── Step 2: Gemini — generate SQL ─────────────────────────────────────────
-    print_step("2/3", "Generating SQL query using Gemini...")
-    gen_result = generate_sql(user_query, schema_context)
+    mode = agent_out.get("mode", "simple")
+    tables = agent_out.get("schema_tables", [])
+    print(f"      {GREEN}Mode:{RESET} {mode}   "
+          f"{GREEN}Tables used:{RESET} {', '.join(tables)}   "
+          f"{GREEN}Attempts:{RESET} {agent_out.get('attempts', 1)}")
 
-    if not gen_result["success"]:
-        print(f"      {RED}[✘] Gemini error:{RESET} {gen_result['reason']}")
-        return
+    # ── Display results ───────────────────────────────────────────────────────
+    if mode == "complex":
+        # Show sub-query tables + combined narrative
+        print(f"\n{BOLD}Sub-query Results:{RESET}")
+        for i, sr in enumerate(agent_out.get("sub_results", []), 1):
+            print(f"\n  {CYAN}Sub-query {i}:{RESET} {sr['question']}")
+            if sr["result"]["success"] and sr["result"]["row_count"] > 0:
+                print(format_table(sr["result"]))
+            else:
+                print(f"  {YELLOW}(No results){RESET}")
 
-    if not gen_result["safe"]:
-        print(f"      {RED}[✘] Unsafe query blocked:{RESET} {gen_result['reason']}")
-        print(f"      Raw output: {gen_result['raw']}")
-        return
+        narrative = agent_out.get("narrative", "")
+        if narrative:
+            print(f"\n{BOLD}{GREEN}Combined Answer:{RESET}")
+            print(f"  {narrative}")
 
-    sql = gen_result["sql"]
-    print(f"      {GREEN}Generated SQL:{RESET}\n")
-    print(f"      {YELLOW}{sql}{RESET}")
+        result_for_memory = narrative
+        result_for_analytics = None   # complex mode — analytics on first sub-result
 
-    # ── Step 3: Execute SQL ───────────────────────────────────────────────────
-    print_step("3/3", "Executing query on database...")
-    result = execute_query(sql)
+        # Try prescriptive on first successful sub-result
+        for sr in agent_out.get("sub_results", []):
+            if sr["result"]["success"] and sr["result"]["row_count"] > 0:
+                result_for_analytics = sr["result"]
+                break
 
-    if not result["success"]:
-        print(f"      {RED}[✘] Execution error:{RESET} {result['error']}")
+    else:
+        # Simple mode
+        result = agent_out.get("result")
 
-        # Helpful hint for common errors
-        if "no such column" in result["error"] or "no such table" in result["error"]:
-            print(f"\n      {YELLOW}[Hint]{RESET} The LLM used an incorrect column/table name.")
-            print(f"             Try rephrasing your question more specifically.")
-        return
+        if not agent_out.get("success") or result is None:
+            print(f"\n  {RED}[✘] {agent_out.get('error', 'No result returned.')}{RESET}")
+            if agent_out.get("sql"):
+                print(f"  {DIM}Last SQL: {agent_out['sql']}{RESET}")
+            memory.add_turn(user_query, "(failed)")
+            return
 
-    print(f"\n{BOLD}{GREEN}Results ({result['row_count']} rows):{RESET}\n")
-    print(format_table(result))
+        print(f"\n{BOLD}{GREEN}Results ({result['row_count']} rows):{RESET}\n")
+        print(format_table(result))
+        result_for_memory    = format_table(result, max_rows=3)
+        result_for_analytics = result
+
+    # ── Step 4: Prescriptive analytics ───────────────────────────────────────
+    if result_for_analytics:
+        analytics = generate_insights(resolved_query, result_for_analytics)
+        render_insights(analytics)
+
+    # ── Update memory ─────────────────────────────────────────────────────────
+    memory.add_turn(
+        user_query,
+        result_for_memory[:200] if isinstance(result_for_memory, str) else "(results)"
+    )
 
 
 def main():
@@ -128,9 +169,10 @@ def main():
     # ── Check API key ──────────────────────────────────────────────────────────
     if not os.environ.get("GEMINI_API_KEY"):
         print(f"\n{RED}[✘] GEMINI_API_KEY environment variable not set.{RESET}")
-        print(f"    Run:  {BOLD}export GEMINI_API_KEY='your_key_here'{RESET}\n")
+        print(f"    Run:  {BOLD}$env:GEMINI_API_KEY='your_key_here'{RESET}  (PowerShell)\n")
         sys.exit(1)
 
+    memory = ConversationMemory()
     print(BANNER)
 
     # ── Main loop ──────────────────────────────────────────────────────────────
@@ -145,13 +187,29 @@ def main():
             continue
 
         cmd = user_input.lower()
+
         if cmd in ("exit", "quit", "q"):
             print(f"{CYAN}Goodbye!{RESET}")
             break
+
         elif cmd == "schema":
             show_full_schema()
+
+        elif cmd == "memory":
+            print(f"\n{BOLD}Conversation History:{RESET}")
+            print(memory.summary_for_display())
+
+        elif cmd == "clear":
+            memory.clear()
+            print(f"  {GREEN}[✔] Conversation memory cleared.{RESET}")
+
+        elif cmd == "eval":
+            from evaluation.evaluate import run_evaluation
+            print(f"\n{YELLOW}[i] Starting 25-query benchmark. This takes ~3 minutes...{RESET}")
+            run_evaluation(verbose=True)
+
         else:
-            run_pipeline(user_input)
+            run_pipeline(user_input, memory)
 
         print(f"\n{CYAN}──────────────────────────────────────────────────────────{RESET}")
 
